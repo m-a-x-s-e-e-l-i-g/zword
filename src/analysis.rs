@@ -1362,6 +1362,7 @@ mod noreturn_closure;
 mod pe_seh;
 mod slot_targets;
 mod sparc_delay;
+mod wince;
 pub(crate) use go_recovery::MAX_INSTRUCTIONS as MAX_GO_RECOVERY_INSTRUCTIONS;
 pub(crate) use macho_cleanup::MAX_CLEANUP_ROWS;
 pub(crate) use macho_cleanup::supported_personality as supported_macho_lsda_personality;

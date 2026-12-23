@@ -123,7 +123,7 @@ const RISCV_ANALYZER: &str = concat!(identity_version!(), "+reachable-disassembl
 /// PowerPC ELF graphs (sweep profile v104).
 const POWER_ANALYZER: &str = concat!(identity_version!(), "+reachable-disassembly-v38");
 /// Windows CE R4000 PE32 graphs.
-const WINCE_MIPS_ANALYZER: &str = concat!(identity_version!(), "+wince-mips-v1");
+const WINCE_MIPS_ANALYZER: &str = concat!(identity_version!(), "+wince-mips-v2");
 /// MIPS32/MIPS64 ELF graphs (sweep profile v105).
 const MIPS_ANALYZER: &str = concat!(identity_version!(), "+reachable-disassembly-v39");
 /// SPARC ELF graphs (sweep profile v107).
