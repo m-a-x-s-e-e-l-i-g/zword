@@ -653,3 +653,102 @@ fn post_checks_survive_narrowed_or_subtracted_divisors() {
         );
     }
 }
+
+fn scoped_dispatch(caller: &[u32], sites: &[u64]) -> anyhow::Result<FunctionGraph> {
+    let mut words = vec![
+        0x27bdfff8, 0xafbf0000, 0x3c090001, 0x25291038, 0x00044040, 0x01094021, 0x85080000,
+        0x01284821, 0x01200008, 0, 0x000c0004, RET, 0x24020001, RET, 0x24020002, 0,
+    ];
+    words.extend_from_slice(caller);
+    with_image(&fixture(&words), |image| {
+        let limits = Limits {
+            max_instructions: 1024,
+            max_blocks: 256,
+        };
+        let calls: Vec<_> = sites.iter().map(|&pc| (0x11050, pc)).collect();
+        zword::analysis::analyze_wince_calls(image, 0x11010, limits, &calls)
+    })
+}
+const CALL_DISPATCH: u32 = 0x0c004404;
+
+#[test]
+fn guarded_direct_call_proves_the_switch_only_in_its_context() {
+    // sltiu v0,s2,2 / beqz v0,skip / sw / jal / or a0,s2,zero
+    let mut words = [
+        0x2e420002,
+        0x10400005,
+        0xafa40000,
+        CALL_DISPATCH,
+        0x02402025,
+        RET,
+        0,
+        RET,
+        0,
+    ];
+    let g = scoped_dispatch(&words, &[0x1105c]).unwrap();
+    assert_eq!(g.status, AnalysisStatus::Complete);
+    let d = pipeline::run_owned(g, &pipeline::Context::current()).decompilation;
+    assert!(
+        matches!(d.status, zword::decompile::DecompilationStatus::Complete),
+        "{:?}",
+        d.unknowns
+    );
+    assert!(d.text().contains("switch ("));
+    for (i, bad) in [
+        (0, 0x2e420003),
+        (1, 0x14400005),
+        (2, 0x24120003),
+        (3, CALL_DISPATCH + 1),
+        (4, 0x02602025),
+        (4, 0),
+    ] {
+        let save = words[i];
+        words[i] = bad;
+        assert!(scoped_dispatch(&words, &[0x1105c]).is_err(), "word {i}");
+        words[i] = save;
+    }
+}
+
+#[test]
+fn alternate_edge_to_jal_bypasses_the_guard() {
+    let mut words = [
+        0x14a00004,
+        0,
+        0x2c820002,
+        0x10400005,
+        0,
+        CALL_DISPATCH,
+        0,
+        RET,
+        0,
+        RET,
+        0,
+    ];
+    assert!(scoped_dispatch(&words, &[0x11064]).is_err());
+    words[0] = 0;
+    scoped_dispatch(&words, &[0x11064]).unwrap();
+}
+
+#[test]
+fn literal_calls_must_cover_every_row_without_clobbering_the_argument() {
+    let mut words = [
+        0x24040000,
+        CALL_DISPATCH,
+        0,
+        0x24040001,
+        CALL_DISPATCH,
+        0,
+        RET,
+        0,
+    ];
+    let sites = [0x11054, 0x11060];
+    let g = scoped_dispatch(&words, &sites).unwrap();
+    assert_eq!(g.status, AnalysisStatus::Complete);
+    assert!(scoped_dispatch(&words, &sites[..1]).is_err());
+    assert!(scoped_dispatch(&words, &[sites[0], sites[1], sites[0]]).is_err());
+    words[2] = 0x24040003;
+    assert!(scoped_dispatch(&words, &sites).is_err());
+    words[2] = 0;
+    words[3] = 0x2404ffff;
+    assert!(scoped_dispatch(&words, &sites).is_err());
+}

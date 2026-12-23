@@ -581,14 +581,18 @@ fn recover_masked(
     dispatch: BlockId,
     evidence: &JumpTableEvidence,
 ) -> Option<Switch> {
+    let scoped = matches!(&evidence.selector_proof,
+        Some(SelectorProof::WinCeCalls { calls }) if !calls.is_empty()
+        && calls.iter().all(|c| c.first <= c.last && (c.last as usize) < evidence.entries.len())
+        && evidence.assumptions.is_empty());
     let from_caller = matches!(
         evidence.encoding.as_str(),
         "wince_mips_caller_rel8le" | "wince_mips_caller_rel16le"
-    ) && !evidence.assumptions.is_empty()
+    ) && (scoped || !evidence.assumptions.is_empty())
         && evidence.guard_address == function.entry;
     if !(evidence.encoding.starts_with("x86_64_") || from_caller)
         || evidence.index_remap.is_some()
-        || evidence.selector_proof.is_some()
+        || (evidence.selector_proof.is_some() && !(from_caller && scoped))
     {
         return None;
     }

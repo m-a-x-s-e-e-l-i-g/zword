@@ -30,3 +30,18 @@ Paired unaligned loads and stores model ordinary memory. Device side effects,
 concurrent modifications and fault ordering are outside this model.
 Checked word division preserves the explicit trap paths. An unchecked
 exceptional divisor still requires a diagnostic.
+
+## Direct caller contexts
+
+Use `analysis::analyze_wince_calls(image, entry, limits, &calls)` when the
+index bound is established by direct callers of a small entry dispatcher.
+Each pair in `calls` contains a caller entry and a JAL address. The result
+applies only to paths through those call sites in the recovered graphs.
+Keep this result separate from the unrestricted function cache.
+
+The analysis checks immediate assignments or SLTIU/BEQZ guards and the
+instructions in both delay slots. It rejects alternate edges into the
+checked sequence, changed operands, out-of-range values and incomplete
+table coverage. Each proof records its caller, setup address, call address
+and inclusive unsigned range. This covers the supplied contexts without
+assuming that all possible callers have been found.

@@ -620,3 +620,132 @@ pub(super) fn guarded(records: &Records, entry: u64, table: &JumpTableEvidence) 
                 .all(|&dst| !inside(dst) || (dst != entry && r.address + 4 == dst))
         })
 }
+
+// Each site is checked against the actual caller graph. Require a single
+// straight-line predecessor chain from the definition through both slots.
+// An edge entering after SLTIU or the constant bypasses the bound.
+fn call_bound(
+    graph: &super::FunctionGraph,
+    site: u64,
+    entry: u64,
+    reg: u32,
+) -> Option<crate::jump_table::WinCeCall> {
+    let instructions = || graph.blocks.iter().flat_map(|b| &b.instructions);
+    let at = |pc| instructions().find(|i| i.address == pc);
+    let read = |pc| word(at(pc)?);
+    let jal = read(site)?;
+    let slot = read(site + 4)?;
+    if jal >> 26 != 3
+        || ((site + 4) & 0xf0000000) | (u64::from(jal & 0x03ffffff) << 2) != entry
+        || at(site)?.flow != super::MIPS_BEFORE_SLOT
+        || at(site + 4)?.flow != super::MIPS_SLOT_END
+    {
+        return None;
+    }
+    let prev = read(site.checked_sub(4)?)?;
+    let (setup, first, last) =
+        if prev >> 16 == (0x2400 | reg) && (slot == 0 || (reg != 4 && slot == 0x24040000)) {
+            let value = prev as i16 as u32;
+            (site - 4, value, value)
+        } else {
+            let setup = site.checked_sub(12)?;
+            let cmp = read(setup)?;
+            let src = cmp >> 21 & 31;
+            let flag = cmp >> 16 & 31;
+            let n = cmp & 65535;
+            // SLTIU flag,src,n / BEQZ flag,skip / NOP or SW / JAL / NOP or OR.
+            // JAL overwrites ra before the slot reads its operands.
+            if cmp >> 26 != 11
+                || flag == 0
+                || src == flag
+                || matches!(src, 0 | 31)
+                || !(1..=128).contains(&n)
+                || read(site - 8)? != (0x10000005 | flag << 21)
+                || (prev != 0 && prev >> 26 != 43)
+                || !(slot == (src << 21 | reg << 11 | 0x25) || (slot == 0 && src == reg))
+            {
+                return None;
+            }
+            (setup, 0, n - 1)
+        };
+    if at(setup)?.flow != "next" {
+        return None;
+    }
+    for pc in (setup + 4..=site + 4).step_by(4) {
+        if graph.entry == pc
+            || !at(pc - 4)?.successors.contains(&pc)
+            || instructions().any(|i| i.address != pc - 4 && i.successors.contains(&pc))
+        {
+            return None;
+        }
+    }
+    Some(crate::jump_table::WinCeCall {
+        caller: graph.entry,
+        site,
+        setup,
+        first,
+        last,
+    })
+}
+
+pub(super) fn prove_calls(
+    image: &crate::image::Image,
+    entry: u64,
+    limits: super::Limits,
+    calls: &[(u64, u64)],
+    table: &mut JumpTableEvidence,
+) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::collections::BTreeSet;
+    ensure!(
+        table.guard_address == entry
+            && table.default_address.is_none()
+            && table.assumptions.len() == 1
+            && table.encoding.starts_with("wince_mips_caller_rel"),
+        "expected entry dispatch"
+    );
+    let reg = table
+        .selector
+        .strip_prefix("mips32_r")
+        .context("missing selector")?
+        .parse::<u32>()?;
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let mut seen = BTreeSet::new();
+    for &(caller, site) in calls {
+        ensure!(seen.insert(site), "duplicate call at 0x{site:x}");
+        groups.entry(caller).or_default().push(site);
+    }
+    let mut proofs = Vec::new();
+    let mut covered = BTreeSet::new();
+    for (caller, sites) in groups {
+        let graph = super::analyze_function(image, caller, limits)?;
+        // Unresolved returning calls have explicit continuations. Reject
+        // missing local edges, truncation and speculative dispatches.
+        ensure!(
+            graph.status == super::AnalysisStatus::Complete
+                || (!graph.warnings.is_empty()
+                    && graph
+                        .warnings
+                        .iter()
+                        .all(|w| w.starts_with("unresolved indirect call at "))),
+            "incomplete caller CFG at 0x{caller:x}"
+        );
+        for site in sites {
+            let proof = call_bound(&graph, site, entry, reg)
+                .with_context(|| format!("unproved index at 0x{site:x} in 0x{caller:x}"))?;
+            ensure!(
+                (proof.last as usize) < table.entries.len(),
+                "out of range at 0x{site:x}"
+            );
+            covered.extend(proof.first..=proof.last);
+            proofs.push(proof);
+        }
+    }
+    ensure!(
+        covered.len() == table.entries.len(),
+        "caller domains do not cover the table"
+    );
+    table.selector_proof = Some(crate::jump_table::SelectorProof::WinCeCalls { calls: proofs });
+    table.assumptions.pop();
+    Ok(())
+}

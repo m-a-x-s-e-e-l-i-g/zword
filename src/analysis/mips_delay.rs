@@ -122,6 +122,7 @@ pub(super) fn analyze(
         },
         None,
         false,
+        &[],
     )
 }
 
@@ -140,7 +141,50 @@ pub(super) fn analyze_mips(
             && source.info.architecture == crate::mips64::MIPS32LE_ARCHITECTURE)
             .then_some(source),
         true,
+        &[],
     )
+}
+
+/// Analyze a CE entry under the union of the supplied (caller entry, JAL PC)
+/// contexts. The returned graph is local to these calls. Never cache it as
+/// the unrestricted result of analyze_function. Reject incomplete evidence.
+pub fn analyze_wince_calls(
+    image: &crate::image::Image,
+    entry: u64,
+    limits: Limits,
+    calls: &[(u64, u64)],
+) -> Result<FunctionGraph> {
+    if image.info.format != "pe"
+        || image.info.architecture != crate::mips64::MIPS32LE_ARCHITECTURE
+        || calls.is_empty()
+        || calls.len() > 128
+    {
+        bail!("expected a MIPS32 LE PE and 1..128 direct call sites");
+    }
+    let variant = crate::mips64::Variant::new(crate::mips64::Abi::O32, false);
+    let mut graph = analyze_profile(
+        image,
+        entry,
+        limits,
+        Profile::Mips(variant),
+        Some(image),
+        true,
+        calls,
+    )?;
+    if !graph.blocks.iter().flat_map(|b| &b.instructions).any(|i| {
+        matches!(
+            i.jump_table
+                .as_ref()
+                .and_then(|t| t.selector_proof.as_ref()),
+            Some(crate::jump_table::SelectorProof::WinCeCalls { .. })
+        )
+    }) {
+        bail!("no verified caller-bounded dispatch at 0x{entry:x}");
+    }
+    graph.format = image.info.format.clone();
+    graph.architecture = image.info.architecture.clone();
+    graph.boundary_confidence = super::boundary_confidence(image, &graph);
+    Ok(graph)
 }
 
 pub(super) fn analyze_r5900(
@@ -148,7 +192,7 @@ pub(super) fn analyze_r5900(
     entry: u64,
     limits: Limits,
 ) -> Result<FunctionGraph> {
-    analyze_profile(source, entry, limits, Profile::R5900, None, false)
+    analyze_profile(source, entry, limits, Profile::R5900, None, false, &[])
 }
 
 fn analyze_profile(
@@ -158,6 +202,7 @@ fn analyze_profile(
     profile: Profile,
     ce: Option<&crate::image::Image>,
     switches: bool,
+    calls: &[(u64, u64)],
 ) -> Result<FunctionGraph> {
     let architecture = profile.name();
     if limits.max_instructions == 0
@@ -210,13 +255,16 @@ fn analyze_profile(
                     if call || accepted.len() >= 64 {
                         continue;
                     }
-                    let Some(table) =
+                    let Some(mut table) =
                         super::wince::switch(entry, image, &walk.records, pc, variant)
                     else {
                         continue;
                     };
                     if !super::wince::guarded(&walk.records, entry, &table) {
                         continue;
+                    }
+                    if !calls.is_empty() && !table.assumptions.is_empty() {
+                        super::wince::prove_calls(image, entry, limits, calls, &mut table)?;
                     }
                     if let Some(assumption) = table.assumptions.first() {
                         walk.warn(format!("conditional CE switch at 0x{pc:x}: {assumption}"));
@@ -254,7 +302,7 @@ fn analyze_profile(
                         .iter()
                         .any(|e| walk.slots.contains(&e.target_address))
                 {
-                    return analyze_profile(source, entry, limits, profile, ce, false);
+                    return analyze_profile(source, entry, limits, profile, ce, false, &[]);
                 }
             }
             // The setup instructions and jr/slot form one dispatch.
@@ -792,6 +840,7 @@ mod tests {
             Profile::Mips(variant),
             None,
             false,
+            &[],
         )
         .unwrap()
     }
@@ -846,7 +895,8 @@ mod tests {
                 },
                 Profile::Mips(Variant::new(Abi::O32, false)),
                 None,
-                false
+                false,
+                &[]
             )
             .is_err()
         );

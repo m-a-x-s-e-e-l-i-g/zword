@@ -1372,6 +1372,7 @@ pub use macho_cleanup::{
     PeExceptionScopeWitness, PeExceptionTermination, PeFh4Catch, PeFh4Evidence, PeFh4UnwindAction,
 };
 pub(crate) use macho_cleanup::{MACHO_DETACHED_WARNING_PREFIX, MACHO_PAD_ENTRY_WARNING};
+pub use mips_delay::analyze_wince_calls;
 pub(crate) use mips_delay::{
     BEFORE_SLOT as MIPS_BEFORE_SLOT, LOCAL_CALL as MIPS_LOCAL_CALL, SLOT_END as MIPS_SLOT_END,
 };
